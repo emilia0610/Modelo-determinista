@@ -1,0 +1,25 @@
+"""Casos limite del modelo"""
+import sys, os; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import numpy as np, pandas as pd, simulador as s, ciclo_completo as cc
+p = s.ACEROS["SAE1010"]; lam, cm = p["lam"], p["cm"]; rows = []
+def add(nombre, esperado, obtenido): rows.append((nombre, esperado, obtenido)); print(f"{nombre:55s} | {esperado:38s} | {obtenido}", flush=True)
+
+# 1) Pared delgada: con numero de Biot pequeño el rollo se calienta casi como un solo cuerpo (capacitancia concentrada)
+D, H, d = 0.60, 1.2, s.D_INT; V = np.pi/4*(D**2-d**2)*H; A = np.pi*(D+d)*H + 2*np.pi/4*(D**2-d**2)
+t_lump = s.RHO*cm*V/(s.H_EQ0*A)*np.log((s.T_GAS-s.T_I)/(s.T_GAS-650.0))/3600
+t_sim = s.t_cold(D, lam, cm)
+add("Pared delgada (Dext = 0.60 m): capacitancia concentrada", f"{t_lump:.3f} h (solucion analitica)", f"{t_sim:.3f} h (dif. {100*(t_sim/t_lump-1):+.1f} %)")
+# 2) Gas por debajo del objetivo: el cold spot nunca llega
+add("Gas a 640 C con objetivo de 650 C", "nunca llega (tiempo infinito)", str(s.t_cold(1.829, lam, cm, T_gas=640.0, t_max_h=100)))
+# 3) Gas apenas arriba del objetivo: el tiempo crece mucho; gas mas caliente: baja
+for Tg in (655, 685, 720): add(f"Gas a {Tg} C", "disminuye al subir T_gas", f"{s.t_cold(1.829, lam, cm, T_gas=Tg, t_max_h=200):.2f} h")
+# 4) Conveccion muy grande: el tiempo se acerca a un limite fijado por la conduccion (no tiende a 0)
+for k in (1, 10, 100, 1000): add(f"h_eq x {k}", "decrece y se satura (limite de conduccion)", f"{s.t_cold(1.829, lam, cm, kappa=float(k)):.2f} h")
+# 5) Mayor difusividad (SAE 1006) calienta mas rapido que SAE 1010 con la misma geometria
+add("SAE 1006 contra SAE 1010 (misma geometria)", "SAE 1006 mas rapido", f"{s.t_cold(1.829, 54., 460.):.2f} h contra {s.t_cold(1.829, lam, cm):.2f} h")
+# 6) Rampa infinitamente rapida = gas en escalon
+r = cc.ciclo(D_ext=1.829, lam=lam, cm=cm, S=1.0e-3, H=1.2, beta_Kh=1e7, solo_calentamiento=True)["t_calent"]
+add("Rampa muy rapida (beta = 10^7 K/h) contra gas en escalon", f"{s.t_cold(1.829, lam, cm):.2f} h (simulador de escalon)", f"{r:.2f} h")
+# 7) Fraccion recristalizada: sin calentar no hay recristalizacion; a 650 C isotermico se completa en minutos
+add("t50 a 650 C (isotermico)", "mucho menor que a 550 C", f"{cc.t50(650.)/60:.2f} min contra {cc.t50(550.)/60:.0f} min a 550 C")
+pd.DataFrame(rows, columns=["caso", "esperado", "obtenido"]).to_csv("../tablas/casos_limite.csv", index=False)
