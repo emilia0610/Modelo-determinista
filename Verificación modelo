@@ -1,0 +1,28 @@
+"""Verificacion numerica y contraste del modelo del ciclo completo."""
+import sys, os; sys.path.insert(0, os.path.dirname(__file__))
+import numpy as np, pandas as pd, numpy.linalg as la, ciclo_completo as cc
+ACE = {"SAE1010": (48., 480.), "SAE1006": (54., 460.)}
+def th(lam, cm, **kw): return cc.ciclo(lam=lam, cm=cm, solo_calentamiento=True, **kw)["t_calent"]
+print("1) Convergencia de malla y de paso de tiempo (calentamiento al cold spot, h)")
+for n, p in ACE.items():
+    base = th(*p)
+    for M, N, f in ((30, 24, 0.9), (50, 40, 0.9), (80, 64, 0.9), (50, 40, 0.45)):
+        t = th(*p, M=M, N=N, dt_factor=f); print(f"  {n} M={M:3d} N={N:3d} dt={f:.2f}*crit  t={t:.3f} h  dif vs base={100*(t/base-1):+.2f} %")
+print("2) Tendencia contra las 797 cargas: regresion de (neto - saturacion) sobre diametro, espesor y ancho medios de la carga")
+d = pd.read_excel(os.path.join(os.path.dirname(__file__), "..", "recocido_limpio.xlsx"), sheet_name="Cargas_limpias")
+y = d.t_neto_h - d.t_saturacion_min/60
+X = np.c_[np.ones(len(d)), d.diametro_ext_medio_m, d.espesor_medio_mm, d.ancho_medio_mm/1000]
+cobs = la.lstsq(X, y, rcond=None)[0]; res = y - X@cobs
+cov = res.var(ddof=4)*la.inv(X.T@X); se = np.sqrt(np.diag(cov))
+print("  observado (const, D[h/m], S[h/mm], H[h/m]):", cobs.round(2), " error estandar:", se.round(2))
+pts = [(D, S*1e-3, H) for D in (1.55, 1.75) for S in (0.9, 1.9) for H in (1.0, 1.22)]
+sims = [(D, S*1e3, H, np.mean([th(*p, D_ext=D, S=S, H=H) for p in ACE.values()])) for D, S, H in pts]
+A = np.array(sims); cmod = la.lstsq(np.c_[np.ones(len(A)), A[:, :3]], A[:, 3], rcond=None)[0]
+print("  modelo    (const, D[h/m], S[h/mm], H[h/m]):", cmod.round(2))
+print("3) Sensibilidad del calentamiento a la rampa y a h_eq (bobina representativa)")
+import simulador as s
+for b in (30., cc.BETA_KH, 45.):
+    print(f"  beta={b:5.1f} K/h ->", [round(th(*p, beta_Kh=b), 2) for p in ACE.values()])
+for h in (30., 40., 60.):
+    s.H_EQ0 = h; print(f"  h_eq={h:4.0f} ->", [round(th(*p), 2) for p in ACE.values()])
+s.H_EQ0 = 40.
