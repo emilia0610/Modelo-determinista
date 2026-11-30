@@ -1,0 +1,37 @@
+"""Gráficas del modelo determinista: temperatura contra tiempo y fraccion recristalizada contra tiempo."""
+import sys, os; sys.path.insert(0, os.path.dirname(__file__))
+import numpy as np, matplotlib; matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from matplotlib.patches import FancyBboxPatch, FancyArrowPatch
+import ciclo_completo as cc
+OUT = os.path.join(os.path.dirname(__file__), "..", "figuras"); os.makedirs(OUT, exist_ok=True)
+plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 10, "axes.spines.top": False, "axes.spines.right": False})
+C = {"gas": "#7a7a7a", "cold": "#1f5fa8", "hot": "#c8502d", "cold2": "#6f9fd1"}
+a = cc.ciclo(lam=48., cm=480., t_max_h=80, tau_c_h=0.003); b = cc.ciclo(lam=54., cm=460., t_max_h=80, tau_c_h=0.003)
+h, h2 = a["hist"], b["hist"]
+t1, t2, t3 = a["t_calent"], a["t_fin_remojo"], a["t_total"]
+np.save(os.path.join(OUT, "..", "tablas", "ciclo_sae1010_hist.npy"), h)
+
+fig, ax = plt.subplots(figsize=(7.4, 4.2))
+for x0, x1, c, lab in ((0, t1, "#eef3fa", "Calentamiento"), (t1, t2, "#fbefe9", "Saturación"), (t2, t3, "#eef6ee", "Enfriamiento\n(cota inferior)")):
+    ax.axvspan(x0, x1, color=c, lw=0); ax.text((x0+x1)/2, 722, lab, ha="center", va="center", fontsize=8.5, color="#444")
+ax.plot(h[:, 0], h[:, 1], color=C["gas"], lw=1.4, ls="--", label="Gas H$_2$")
+ax.plot(h[:, 0], h[:, 3], color=C["hot"], lw=2, label="Punto caliente (superficie exterior)")
+ax.plot(h[:, 0], h[:, 2], color=C["cold"], lw=2, label="Cold spot, SAE 1010")
+ax.plot(h2[:, 0], h2[:, 2], color=C["cold2"], lw=1.6, label="Cold spot, SAE 1006")
+ax.axhline(650, color="#999", lw=0.8, ls=":"); ax.text(t3 - 0.3, 655, "650 °C", ha="right", fontsize=8, color="#555")
+ax.axhline(150, color="#999", lw=0.8, ls=":"); ax.text(0.5, 158, "150 °C", ha="left", fontsize=8, color="#555")
+ax.set_xlim(0, t3 + 0.5); ax.set_ylim(0, 780); ax.set_xlabel("Tiempo [h]"); ax.set_ylabel("Temperatura [°C]")
+ax.legend(loc="lower left", fontsize=8, frameon=False, bbox_to_anchor=(0.43, 0.10))
+fig.tight_layout(); fig.savefig(os.path.join(OUT, "fig_ciclo_temperatura.png"), dpi=200); plt.close(fig)
+
+fig, ax = plt.subplots(figsize=(7.4, 3.8))
+ax.axvspan(0, t1, color="#eef3fa", lw=0); ax.axvspan(t1, t2, color="#fbefe9", lw=0)
+ax.plot(h[:, 0], h[:, 6], color=C["hot"], lw=2, label="Punto caliente")
+ax.plot(h[:, 0], h[:, 5], color=C["cold"], lw=2, label="Cold spot, SAE 1010")
+ax.plot(h2[:, 0], h2[:, 5], color=C["cold2"], lw=1.6, label="Cold spot, SAE 1006")
+ax.axhline(0.99, color="#999", lw=0.8, ls=":"); ax.text(0.4, 1.005, "99 %", fontsize=8, color="#555")
+ax.axvline(t1, color="#999", lw=0.8, ls=":"); ax.text(t1 - 0.2, 0.52, "cold spot a 650 °C", rotation=90, ha="right", fontsize=8, color="#555")
+ax.set_xlim(0, t2 + 0.5); ax.set_ylim(0, 1.05); ax.set_xlabel("Tiempo [h]"); ax.set_ylabel("Fracción recristalizada [-]")
+ax.legend(loc="center left", fontsize=8, frameon=False, bbox_to_anchor=(0.0, 0.62))
+fig.tight_layout(); fig.savefig(os.path.join(OUT, "fig_fraccion_recristalizada.png"), dpi=200); plt.close(fig)
