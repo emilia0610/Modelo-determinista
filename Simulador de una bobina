@@ -1,0 +1,61 @@
+"""
+Simulador 2D (r,z) del recocido de UNA bobina
+"""
+import numpy as np
+
+# --- constantes del reporte (Cuadros 1 y 2) ---
+RHO, D_INT = 7850.0, 0.508
+T_I, T_GAS = 25.0, 685.0
+H_EQ0 = 40.0                                      # W/m2K (correlacion Dittus-Boelter + radiacion, ver Fundamento tecnico)
+H_V, EPS, SIGMA_P, B_O = 1133.86, 0.08554, 3.2215e-6, 10e-6
+C_SB, LAMBDA_O, TAN_THETA, K0 = 5.67e-8, 3.0, 0.1, 273.15
+ACEROS = {"SAE1010": dict(lam=48.0, cm=480.0), "SAE1006": dict(lam=54.0, cm=460.0)}   # alpha 1.27e-5 y 1.49e-5
+
+LG_A, LG_B = 0.19070, 3.3911e-4                   # lambda_g(T)=a+b(T-300), T en K
+
+def kr(T, lam, S, P):
+    phi = P / (H_V + P); b = 42.7e-6 * np.exp(-0.05 * P); TK = T + K0
+    lam_g = LG_A + LG_B * (TK - 300)          # regresion lineal por minimos cuadrados (ver ejemplo_kr_y_lambda_g.py)
+    rad = 4 * (1 - phi) * EPS * C_SB * TK**3 / (2 - EPS)
+    gas = (1 - phi) * lam_g / b
+    con = 1.13 * lam * TAN_THETA / SIGMA_P * phi**0.94
+    return (S + b + B_O) / (S / lam + B_O / LAMBDA_O + 1 / (rad + gas + con))
+
+def t_cold(D_ext, lam, cm, S=1.0e-3, H=1.2, P=8.0, kappa=1.0, T_obj=650.0, M=50, N=40,
+           kappa_faces=None, t_max_h=100.0, return_field=False, cold_frac=0.4, T_gas=None):
+    """Horas hasta que el cold spot (r=r_int+0.4(r_ext-r_int), z=H/2) llega a T_obj.
+    kappa: multiplicador de h_eq en las 4 caras; kappa_faces=(ext, int, inf, sup) para multiplicadores por cara."""
+    Tg = T_GAS if T_gas is None else T_gas
+    r_int, r_ext = D_INT / 2, D_ext / 2
+    dr, dz = (r_ext - r_int) / M, H / N
+    r = np.linspace(r_int, r_ext, M + 1)
+    ke, ki, kb, kt = kappa_faces if kappa_faces is not None else (kappa,) * 4
+    h_e, h_i, h_b, h_t = (H_EQ0 * x for x in (ke, ki, kb, kt))
+    hmax = max(h_e, h_i, h_b, h_t)
+    var = callable(lam) or callable(cm)          # propiedades del acero dependientes de T (en degC)
+    lam0, cm0 = lam, cm
+    lam_f = lam0 if callable(lam0) else (lambda T_, v=lam0: v)
+    cm_f = cm0 if callable(cm0) else (lambda T_, v=cm0: v)
+    Tg_grid = np.linspace(T_I, Tg, 60)
+    lam_max, cm_min = max(np.max(lam_f(Tg_grid)), 0), np.min(cm_f(Tg_grid))
+    kr_gas = float(np.max(kr(Tg_grid, lam_f(Tg_grid), S, P)))
+    dt = 0.9 * RHO * cm_min / (2 * kr_gas / dr**2 + 2 * lam_max / dz**2 + 2 * hmax / dr + 2 * hmax / dz)
+    T = np.full((M + 1, N + 1), T_I); mc, nc = round(cold_frac * M), round(N / 2)
+    r_m = r[1:-1, None]; t = 0.0; tmax = t_max_h * 3600
+    while T[mc, nc] < T_obj and t < tmax:
+        lam, cm = lam_f(T), cm_f(T)
+        k = kr(T, lam, S, P)
+        R = np.zeros_like(T); Z = np.zeros_like(T)
+        R[1:-1] = k[1:-1] / (r_m * dr**2) * ((r_m + dr / 2) * (T[2:] - T[1:-1]) + (r_m - dr / 2) * (T[:-2] - T[1:-1]))
+        R[0] = 2 / dr * (h_i * (Tg - T[0]) + k[0] * ((r[0] + dr / 2) / r[0]) * (T[1] - T[0]) / dr)
+        R[-1] = 2 / dr * (h_e * (Tg - T[-1]) + k[-1] * ((r[-1] - dr / 2) / r[-1]) * (T[-2] - T[-1]) / dr)
+        lamA = np.broadcast_to(lam, T.shape)
+        Z[:, 1:-1] = lamA[:, 1:-1] * (T[:, 2:] - 2 * T[:, 1:-1] + T[:, :-2]) / dz**2
+        Z[:, 0] = 2 / dz * (h_b * (Tg - T[:, 0]) + lamA[:, 0] * (T[:, 1] - T[:, 0]) / dz)
+        Z[:, -1] = 2 / dz * (h_t * (Tg - T[:, -1]) + lamA[:, -1] * (T[:, -2] - T[:, -1]) / dz)
+        T = T + dt / (RHO * cm) * (R + Z); t += dt
+    th = t / 3600 if T[mc, nc] >= T_obj else np.inf
+    return (th, T) if return_field else th
+
+if __name__ == "__main__":      # prueba de regresión contra el reporte
+    for n, p in ACEROS.items(): print(n, round(t_cold(1.829, p["lam"], p["cm"]), 2), "h (reporte: 10.00 / 9.17)")
