@@ -1,0 +1,68 @@
+"""Ciclo completo de recocido de una bobina: calentamiento (rampa del gas), saturacion y enfriamiento, con fraccion recristalizada."""
+import numpy as np, simulador as s
+
+# Bobina representativa: medianas de las 3,380 bobinas del Excel de Ternium
+D_REP, H_REP, S_REP = 1.682, 1.212, 1.229e-3
+BETA_KH = 36.6      # K/h, rampa lineal del gas, calibrada para reproducir la mediana del calentamiento de las cargas (29.96 h)
+# Cinetica de recristalizacion (Van Iderstine et al., 2023; reduccion en frio de 60 %)
+N_AVRAMI, Q_REC, R_GAS = 2.57, 449.48e3, 8.314
+T_REF = 823.15      # K (550 C)
+T50_REF = (np.log(2) / 2.23e-10) ** (1 / 2.57)    # s: tiempo al 50 % a 550 C, de k=2.23e-10 y n=2.57
+
+def t50(T_C):
+    """Tiempo (s) para 50 % de recristalizacion en condicion isotermica a T_C (degC)."""
+    TK = np.asarray(T_C, float) + 273.15
+    return T50_REF * np.exp(Q_REC / R_GAS * (1 / TK - 1 / T_REF))
+
+def ciclo(D_ext=D_REP, lam=48., cm=480., S=S_REP, H=H_REP, P=8.0, kappa=1.0, T_obj=650.0, t_soak_h=8.0,
+          tau_g_h=0.0, beta_Kh=BETA_KH, tau_c_h=5.0, T_sat=685.0, T_tap=150.0, T_amb=25.0, M=50, N=40, t_max_h=120.0,
+          cold_frac=0.4, h_cool_factor=1.0, solo_calentamiento=False, dt_factor=0.9, cadencia=20):
+    """La rampa lineal del gas (beta_Kh, K/h) llega a T_sat; si beta_Kh es None se usa un escalon (tau_g_h=0) o un retardo exponencial.
+    La saturacion empieza cuando el cold spot llega a T_obj y dura t_soak_h con T_g = T_sat.
+    El enfriamiento (gas con constante de tiempo tau_c_h) termina cuando la temperatura maxima de la bobina baja de T_tap."""
+    r_int, r_ext = s.D_INT/2, D_ext/2
+    dr, dz = (r_ext-r_int)/M, H/N
+    r = np.linspace(r_int, r_ext, M+1)
+    h0 = s.H_EQ0*kappa; hmax = h0*max(1.0, h_cool_factor)
+    lam0, cm0 = lam, cm
+    lam_f = lam0 if callable(lam0) else (lambda T_, v=lam0: v)
+    cm_f = cm0 if callable(cm0) else (lambda T_, v=cm0: v)
+    Tgr = np.linspace(s.T_I, T_sat, 60)
+    kr_max = float(np.max(s.kr(Tgr, lam_f(Tgr), S, P)))
+    dt = dt_factor*s.RHO*np.min(cm_f(Tgr))/(2*kr_max/dr**2 + 2*np.max(lam_f(Tgr))/dz**2 + 2*hmax/dr + 2*hmax/dz)
+    T = np.full((M+1, N+1), s.T_I); mc, nc = round(cold_frac*M), round(N/2)
+    r_m = r[1:-1, None]; t = 0.0; tmax = t_max_h*3600; k_step = 0
+    fase = "calentamiento"; t_heat = t_end_soak = t_end = t_cool0 = t_soak0 = None
+    th_cold = th_hot = 0.0; hist = []
+    while t < tmax:
+        if fase == "calentamiento":
+            if beta_Kh is not None: Tg = min(T_sat, s.T_I + beta_Kh*t/3600)
+            else: Tg = T_sat - (T_sat - s.T_I)*np.exp(-t/(tau_g_h*3600)) if tau_g_h > 0 else T_sat
+            h = h0
+        elif fase == "remojo":
+            Tg = T_sat; h = h0
+        else:
+            Tg = T_amb + (T_sat - T_amb)*np.exp(-(t - t_cool0)/(tau_c_h*3600)); h = h0*h_cool_factor
+        lam, cm = lam_f(T), cm_f(T)
+        k = s.kr(T, lam, S, P)
+        R = np.zeros_like(T); Z = np.zeros_like(T)
+        R[1:-1] = k[1:-1]/(r_m*dr**2)*((r_m+dr/2)*(T[2:]-T[1:-1]) + (r_m-dr/2)*(T[:-2]-T[1:-1]))
+        R[0] = 2/dr*(h*(Tg-T[0]) + k[0]*((r[0]+dr/2)/r[0])*(T[1]-T[0])/dr)
+        R[-1] = 2/dr*(h*(Tg-T[-1]) + k[-1]*((r[-1]-dr/2)/r[-1])*(T[-2]-T[-1])/dr)
+        lamA = np.broadcast_to(lam, T.shape)
+        Z[:, 1:-1] = lamA[:, 1:-1]*(T[:, 2:]-2*T[:, 1:-1]+T[:, :-2])/dz**2
+        Z[:, 0] = 2/dz*(h*(Tg-T[:, 0]) + lamA[:, 0]*(T[:, 1]-T[:, 0])/dz)
+        Z[:, -1] = 2/dz*(h*(Tg-T[:, -1]) + lamA[:, -1]*(T[:, -2]-T[:, -1])/dz)
+        T = T + dt/(s.RHO*cm)*(R+Z); t += dt; k_step += 1
+        th_cold += dt/float(t50(T[mc, nc])); th_hot += dt/float(t50(T[-1, nc]))
+        if k_step % cadencia == 0:
+            hist.append((t/3600, Tg, T[mc, nc], T[-1, nc], T.max(),
+                         1-np.exp(-np.log(2)*th_cold**N_AVRAMI), 1-np.exp(-np.log(2)*th_hot**N_AVRAMI)))
+        if fase == "calentamiento" and T[mc, nc] >= T_obj:
+            fase = "remojo"; t_heat = t/3600; t_soak0 = t
+            if solo_calentamiento: break
+        elif fase == "remojo" and t - t_soak0 >= t_soak_h*3600:
+            fase = "enfriamiento"; t_cool0 = t; t_end_soak = t/3600
+        elif fase == "enfriamiento" and T.max() <= T_tap:
+            t_end = t/3600; break
+    return dict(t_calent=t_heat, t_fin_remojo=t_end_soak, t_total=t_end, hist=np.array(hist), dt=dt)
